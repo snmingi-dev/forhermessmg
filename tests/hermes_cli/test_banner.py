@@ -133,3 +133,39 @@ def test_build_welcome_banner_title_falls_back_when_no_tag():
     raw = buf.getvalue()
     assert "Hermes Agent v" in raw, "Version label missing from title"
     assert "\x1b]8;" not in raw, "OSC-8 hyperlink should not be emitted without a tag"
+
+
+def test_build_welcome_banner_distinguishes_disabled_from_failed_mcp():
+    fake_status = [
+        {"name": "live", "transport": "http", "tools": 3, "connected": True, "enabled": True, "status": "connected"},
+        {"name": "off", "transport": "stdio", "tools": 0, "connected": False, "enabled": False, "status": "disabled"},
+        {"name": "broken", "transport": "stdio", "tools": 0, "connected": False, "enabled": True, "status": "failed"},
+    ]
+    with (
+        patch.object(
+            model_tools,
+            "check_tool_availability",
+            return_value=([], []),
+        ),
+        patch.object(banner, "get_available_skills", return_value={}),
+        patch.object(banner, "get_update_result", return_value=None),
+        patch.object(tools.mcp_tool, "get_mcp_status", return_value=fake_status),
+    ):
+        console = Console(
+            record=True, force_terminal=False, color_system=None, width=160
+        )
+        banner.build_welcome_banner(
+            console=console,
+            model="anthropic/test-model",
+            cwd="/tmp/project",
+            tools=[],
+            get_toolset_for_tool=lambda name: None,
+        )
+
+    output = console.export_text()
+    assert "live" in output
+    assert "3 tool(s)" in output
+    assert "off" in output
+    assert "disabled" in output
+    assert "broken" in output
+    assert "failed" in output

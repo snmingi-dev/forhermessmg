@@ -27,6 +27,7 @@ import asyncio
 import logging
 import threading
 import time
+from contextvars import ContextVar
 from typing import Dict, Any, List, Optional, Tuple
 
 from tools.registry import discover_builtin_tools, registry
@@ -211,6 +212,10 @@ TOOLSET_REQUIREMENTS: Dict[str, dict] = registry.get_toolset_requirements()
 # Resolved tool names from the last get_tool_definitions() call.
 # Used by code_execution_tool to know which tools are available in this session.
 _last_resolved_tool_names: List[str] = []
+_current_enabled_tools: ContextVar[Optional[Tuple[str, ...]]] = ContextVar(
+    "current_enabled_tools",
+    default=None,
+)
 
 
 # =============================================================================
@@ -758,14 +763,18 @@ def handle_function_call(
         user_task: The user's original task (for browser_snapshot context).
         enabled_tools: Tool names enabled for this session.  When provided,
                        execute_code uses this list to determine which sandbox
-                       tools to generate.  Falls back to the process-global
-                       ``_last_resolved_tool_names`` for backward compat.
+                       tools to generate. Nested execute_code calls inherit the
+                       same list through a context-local snapshot.
 
     Returns:
         Function result as a JSON string.
     """
     # Coerce string arguments to their schema-declared types (e.g. "42"→42)
     function_args = coerce_tool_args(function_name, function_args)
+
+    token = None
+    if enabled_tools is not None:
+        token = _current_enabled_tools.set(tuple(enabled_tools))
 
     try:
         if function_name in _AGENT_LOOP_TOOLS:
@@ -830,9 +839,11 @@ def handle_function_call(
         # unaffected by wall-clock adjustments during the call.
         _dispatch_start = time.monotonic()
         if function_name == "execute_code":
-            # Prefer the caller-provided list so subagents can't overwrite
-            # the parent's tool set via the process-global.
-            sandbox_enabled = enabled_tools if enabled_tools is not None else _last_resolved_tool_names
+            sandbox_enabled = enabled_tools
+            if sandbox_enabled is None:
+                inherited_tools = _current_enabled_tools.get()
+                if inherited_tools is not None:
+                    sandbox_enabled = list(inherited_tools)
             result = registry.dispatch(
                 function_name, function_args,
                 task_id=task_id,
@@ -892,6 +903,9 @@ def handle_function_call(
         error_msg = f"Error executing {function_name}: {str(e)}"
         logger.exception(error_msg)
         return json.dumps({"error": _sanitize_tool_error(error_msg)}, ensure_ascii=False)
+    finally:
+        if token is not None:
+            _current_enabled_tools.reset(token)
 
 
 # =============================================================================

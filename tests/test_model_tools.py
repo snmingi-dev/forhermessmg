@@ -112,6 +112,79 @@ class TestHandleFunctionCall:
         # pre_tool_call does NOT get duration_ms (nothing has run yet).
         assert "duration_ms" not in kwargs_by_hook["pre_tool_call"]
 
+    def test_execute_code_dispatch_receives_explicit_enabled_tools(self, monkeypatch):
+        captured = {}
+
+        def fake_dispatch(function_name, function_args, **kwargs):
+            captured["function_name"] = function_name
+            captured["enabled_tools"] = kwargs.get("enabled_tools")
+            return json.dumps({"ok": True})
+
+        monkeypatch.setattr("model_tools.registry.dispatch", fake_dispatch)
+
+        result = json.loads(
+            handle_function_call(
+                "execute_code",
+                {"code": "print('hi')"},
+                task_id="task-1",
+                enabled_tools=["terminal", "read_file"],
+            )
+        )
+
+        assert result == {"ok": True}
+        assert captured == {
+            "function_name": "execute_code",
+            "enabled_tools": ["terminal", "read_file"],
+        }
+
+    def test_execute_code_nested_dispatch_inherits_enabled_tools(self, monkeypatch):
+        captured = []
+
+        def fake_dispatch(function_name, function_args, **kwargs):
+            captured.append(kwargs.get("enabled_tools"))
+            if len(captured) == 1:
+                return handle_function_call(
+                    "execute_code",
+                    {"code": "print('nested')"},
+                    task_id="task-nested",
+                )
+            return json.dumps({"ok": True})
+
+        monkeypatch.setattr("model_tools.registry.dispatch", fake_dispatch)
+
+        result = json.loads(
+            handle_function_call(
+                "execute_code",
+                {"code": "print('outer')"},
+                task_id="task-outer",
+                enabled_tools=["terminal"],
+            )
+        )
+
+        assert result == {"ok": True}
+        assert captured == [["terminal"], ["terminal"]]
+
+    def test_execute_code_without_enabled_tools_does_not_use_global_snapshot(self, monkeypatch):
+        captured = {}
+
+        def fake_dispatch(function_name, function_args, **kwargs):
+            captured["enabled_tools"] = kwargs.get("enabled_tools")
+            return json.dumps({"ok": True})
+
+        monkeypatch.setattr("model_tools.registry.dispatch", fake_dispatch)
+        monkeypatch.setattr("model_tools._last_resolved_tool_names", ["web_search"])
+
+        result = json.loads(
+            handle_function_call(
+                "execute_code",
+                {"code": "print('hi')"},
+                task_id="task-1",
+            )
+        )
+
+        assert result == {"ok": True}
+        assert captured["enabled_tools"] is None
+
 
 # =========================================================================
 # Agent loop tools
