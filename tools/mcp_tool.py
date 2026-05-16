@@ -2713,6 +2713,8 @@ def _normalize_mcp_input_schema(schema: dict | None) -> dict:
       ``"object"`` (some servers omit it).  See PR #4897.
     * When an ``object`` node lacks ``properties``, an empty ``properties``
       dict is added so ``required`` entries don't dangle.
+    * When an ``array`` node lacks ``items``, an empty ``items`` schema is
+      added so strict OpenAI Codex validation accepts the tool definition.
     * ``required`` arrays are pruned to only names that exist in
       ``properties``; otherwise Google AI Studio / Gemini 400s with
       ``property is not defined``.  See PR #4651.
@@ -2756,7 +2758,7 @@ def _normalize_mcp_input_schema(schema: dict | None) -> dict:
         return strip_nullable_unions(node, keep_nullable_hint=True)
 
     def _repair_object_shape(node):
-        """Recursively repair object-shaped nodes: fill type, prune required."""
+        """Recursively repair object/array-shaped nodes."""
         if isinstance(node, list):
             return [_repair_object_shape(item) for item in node]
         if not isinstance(node, dict):
@@ -2790,6 +2792,8 @@ def _normalize_mcp_input_schema(schema: dict | None) -> dict:
                         repaired["required"] = valid
                     else:
                         repaired.pop("required", None)
+        elif repaired.get("type") == "array" and "items" not in repaired:
+            repaired["items"] = {}
 
         return repaired
 
@@ -3351,8 +3355,9 @@ def is_mcp_tool_parallel_safe(tool_name: str) -> bool:
 def get_mcp_status() -> List[dict]:
     """Return status of all configured MCP servers for banner display.
 
-    Returns a list of dicts with keys: name, transport, tools, connected.
-    Includes both successfully connected servers and configured-but-failed ones.
+    Returns a list of dicts with keys: name, transport, tools, connected,
+    enabled, status. Includes configured servers that are disabled in config so
+    callers can render them distinctly from connection failures.
     """
     result: List[dict] = []
 
@@ -3365,7 +3370,18 @@ def get_mcp_status() -> List[dict]:
         active_servers = dict(_servers)
 
     for name, cfg in configured.items():
-        transport = cfg.get("transport", "http") if "url" in cfg else "stdio"
+        transport = "http" if "url" in cfg else "stdio"
+        enabled = _parse_boolish(cfg.get("enabled", True), default=True)
+        if not enabled:
+            result.append({
+                "name": name,
+                "transport": transport,
+                "tools": 0,
+                "connected": False,
+                "enabled": False,
+                "status": "disabled",
+            })
+            continue
         server = active_servers.get(name)
         if server and server.session is not None:
             entry = {
@@ -3373,6 +3389,8 @@ def get_mcp_status() -> List[dict]:
                 "transport": transport,
                 "tools": len(server._registered_tool_names) if hasattr(server, "_registered_tool_names") else len(server._tools),
                 "connected": True,
+                "enabled": True,
+                "status": "connected",
             }
             if server._sampling:
                 entry["sampling"] = dict(server._sampling.metrics)
@@ -3383,6 +3401,8 @@ def get_mcp_status() -> List[dict]:
                 "transport": transport,
                 "tools": 0,
                 "connected": False,
+                "enabled": True,
+                "status": "failed",
             })
 
     return result

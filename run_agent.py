@@ -2019,6 +2019,25 @@ class AIAgent:
         except Exception:
             pass
 
+    def _record_cleanup_failure(
+        self,
+        failures: list[dict[str, str]],
+        *,
+        step: str,
+        exc: Exception,
+    ) -> None:
+        detail = {
+            "step": step,
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+        failures.append(detail)
+        logger.warning(
+            "Agent cleanup step failed (%s) session=%s error=%s",
+            step,
+            getattr(self, "session_id", None) or "",
+            detail["error"],
+        )
+
     def release_clients(self) -> None:
         """Release LLM client resources WITHOUT tearing down session tool state.
 
@@ -2040,6 +2059,7 @@ class AIAgent:
         hard teardown for actual session boundaries (/new, /reset, session
         expiry).
         """
+        cleanup_failures: list[dict[str, str]] = []
         # Close active child agents (per-turn; no cross-turn persistence).
         try:
             with self._active_children_lock:
@@ -2048,23 +2068,42 @@ class AIAgent:
             for child in children:
                 try:
                     child.release_clients()
-                except Exception:
-                    # Fall back to full close on children; they're per-turn.
+                except Exception as exc:
+                    self._record_cleanup_failure(
+                        cleanup_failures,
+                        step="child.release_clients",
+                        exc=exc,
+                    )
                     try:
                         child.close()
-                    except Exception:
-                        pass
-        except Exception:
-            pass
+                    except Exception as close_exc:
+                        self._record_cleanup_failure(
+                            cleanup_failures,
+                            step="child.close_fallback",
+                            exc=close_exc,
+                        )
+        except Exception as exc:
+            self._record_cleanup_failure(
+                cleanup_failures,
+                step="active_children.release",
+                exc=exc,
+            )
 
         # Close the OpenAI/httpx client to release sockets immediately.
         try:
             client = getattr(self, "client", None)
             if client is not None:
-                self._close_openai_client(client, reason="cache_evict", shared=True)
+                error = self._close_openai_client(client, reason="cache_evict", shared=True)
                 self.client = None
-        except Exception:
-            pass
+                if error is not None:
+                    cleanup_failures.append({"step": "client.close", "error": error})
+        except Exception as exc:
+            self._record_cleanup_failure(
+                cleanup_failures,
+                step="client.close",
+                exc=exc,
+            )
+        self._last_cleanup_failures = cleanup_failures
 
     def close(self) -> None:
         """Release all resources held by this agent instance.
@@ -2080,25 +2119,38 @@ class AIAgent:
         independently guarded so a failure in one does not prevent the rest.
         """
         task_id = getattr(self, "session_id", None) or ""
+        cleanup_failures: list[dict[str, str]] = []
 
         # 1. Kill background processes for this task
         try:
             from tools.process_registry import process_registry
             process_registry.kill_all(task_id=task_id)
-        except Exception:
-            pass
+        except Exception as exc:
+            self._record_cleanup_failure(
+                cleanup_failures,
+                step="process_registry.kill_all",
+                exc=exc,
+            )
 
         # 2. Clean terminal sandbox environments
         try:
             cleanup_vm(task_id)
-        except Exception:
-            pass
+        except Exception as exc:
+            self._record_cleanup_failure(
+                cleanup_failures,
+                step="terminal.cleanup_vm",
+                exc=exc,
+            )
 
         # 3. Clean browser daemon sessions
         try:
             cleanup_browser(task_id)
-        except Exception:
-            pass
+        except Exception as exc:
+            self._record_cleanup_failure(
+                cleanup_failures,
+                step="browser.cleanup_browser",
+                exc=exc,
+            )
 
         # 4. Close active child agents
         try:
@@ -2108,19 +2160,34 @@ class AIAgent:
             for child in children:
                 try:
                     child.close()
-                except Exception:
-                    pass
-        except Exception:
-            pass
+                except Exception as exc:
+                    self._record_cleanup_failure(
+                        cleanup_failures,
+                        step="child.close",
+                        exc=exc,
+                    )
+        except Exception as exc:
+            self._record_cleanup_failure(
+                cleanup_failures,
+                step="active_children.close",
+                exc=exc,
+            )
 
         # 5. Close the OpenAI/httpx client
         try:
             client = getattr(self, "client", None)
             if client is not None:
-                self._close_openai_client(client, reason="agent_close", shared=True)
+                error = self._close_openai_client(client, reason="agent_close", shared=True)
                 self.client = None
-        except Exception:
-            pass
+                if error is not None:
+                    cleanup_failures.append({"step": "client.close", "error": error})
+        except Exception as exc:
+            self._record_cleanup_failure(
+                cleanup_failures,
+                step="client.close",
+                exc=exc,
+            )
+        self._last_cleanup_failures = cleanup_failures
 
     def _hydrate_todo_store(self, history: List[Dict[str, Any]]) -> None:
         """
@@ -2440,9 +2507,9 @@ class AIAgent:
         from agent.agent_runtime_helpers import force_close_tcp_sockets
         return force_close_tcp_sockets(client)
 
-    def _close_openai_client(self, client: Any, *, reason: str, shared: bool) -> None:
+    def _close_openai_client(self, client: Any, *, reason: str, shared: bool) -> str | None:
         if client is None:
-            return
+            return None
         # Force-close TCP sockets first to prevent CLOSE-WAIT accumulation,
         # then do the graceful SDK-level close.
         force_closed = self._force_close_tcp_sockets(client)
@@ -2455,14 +2522,17 @@ class AIAgent:
                 force_closed,
                 self._client_log_context(),
             )
+            return None
         except Exception as exc:
+            error = f"{type(exc).__name__}: {exc}"
             logger.debug(
                 "OpenAI client close failed (%s, shared=%s) %s error=%s",
                 reason,
                 shared,
                 self._client_log_context(),
-                exc,
+                error,
             )
+            return error
 
     def _replace_primary_openai_client(self, *, reason: str) -> bool:
         with self._openai_client_lock():

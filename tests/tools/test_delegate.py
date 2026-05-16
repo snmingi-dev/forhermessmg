@@ -308,13 +308,13 @@ class TestDelegateTask(unittest.TestCase):
     @patch("tools.delegate_tool._run_single_child")
     def test_failed_child_included_in_results(self, mock_run):
         mock_run.return_value = {
-            "task_index": 0, "status": "error",
+            "task_index": 0, "status": "failed",
             "summary": None, "error": "Something broke",
             "api_calls": 0, "duration_seconds": 0.5
         }
         parent = _make_mock_parent()
         result = json.loads(delegate_task(goal="Break things", parent_agent=parent))
-        self.assertEqual(result["results"][0]["status"], "error")
+        self.assertEqual(result["results"][0]["status"], "failed")
         self.assertIn("Something broke", result["results"][0]["error"])
 
     def test_depth_increments(self):
@@ -453,7 +453,7 @@ class TestToolNamePreservation(unittest.TestCase):
             MockAgent.return_value = mock_child
 
             result = json.loads(delegate_task(goal="Crash test", parent_agent=parent))
-            self.assertEqual(result["results"][0]["status"], "error")
+            self.assertEqual(result["results"][0]["status"], "failed")
 
         self.assertEqual(model_tools._last_resolved_tool_names, original_tools)
 
@@ -582,6 +582,33 @@ class TestDelegateObservability(unittest.TestCase):
             trace = result["results"][0]["tool_trace"]
             self.assertEqual(trace[0]["status"], "error")
 
+    def test_tool_trace_ignores_benign_error_word(self):
+        """Normal output like '0 errors' must not be treated as a failed tool."""
+        parent = _make_mock_parent(depth=0)
+
+        with patch("run_agent.AIAgent") as MockAgent:
+            mock_child = MagicMock()
+            mock_child.model = "claude-sonnet-4-6"
+            mock_child.session_prompt_tokens = 0
+            mock_child.session_completion_tokens = 0
+            mock_child.run_conversation.return_value = {
+                "final_response": "done",
+                "completed": True,
+                "interrupted": False,
+                "api_calls": 1,
+                "messages": [
+                    {"role": "assistant", "tool_calls": [
+                        {"id": "tc_1", "function": {"name": "terminal", "arguments": '{"cmd": "pytest"}'}}
+                    ]},
+                    {"role": "tool", "tool_call_id": "tc_1", "content": "0 errors, 12 warnings"},
+                ],
+            }
+            MockAgent.return_value = mock_child
+
+            result = json.loads(delegate_task(goal="Test benign error word", parent_agent=parent))
+            trace = result["results"][0]["tool_trace"]
+            self.assertEqual(trace[0]["status"], "ok")
+
     def test_parallel_tool_calls_paired_correctly(self):
         """Parallel tool calls should each get their own result via tool_call_id matching."""
         parent = _make_mock_parent(depth=0)
@@ -672,6 +699,30 @@ class TestDelegateObservability(unittest.TestCase):
 
             result = json.loads(delegate_task(goal="Test max iter", parent_agent=parent))
             self.assertEqual(result["results"][0]["exit_reason"], "max_iterations")
+
+    def test_partial_summary_is_incomplete_not_completed(self):
+        """A max-iteration summary is partial output, not a completed review."""
+        parent = _make_mock_parent(depth=0)
+
+        with patch("run_agent.AIAgent") as MockAgent:
+            mock_child = MagicMock()
+            mock_child.model = "claude-sonnet-4-6"
+            mock_child.session_prompt_tokens = 0
+            mock_child.session_completion_tokens = 0
+            mock_child.run_conversation.return_value = {
+                "final_response": "partial summary",
+                "completed": False,
+                "interrupted": False,
+                "api_calls": 50,
+                "messages": [],
+            }
+            MockAgent.return_value = mock_child
+
+            result = json.loads(delegate_task(goal="Test partial summary", parent_agent=parent))
+            entry = result["results"][0]
+            self.assertEqual(entry["status"], "incomplete")
+            self.assertEqual(entry["exit_reason"], "max_iterations")
+            self.assertTrue(entry["incomplete"])
 
 
 class TestSubagentCostRollup(unittest.TestCase):
@@ -1577,7 +1628,7 @@ class TestChildCredentialLeasing(unittest.TestCase):
             parent_agent=_make_mock_parent(),
         )
 
-        self.assertEqual(result["status"], "error")
+        self.assertEqual(result["status"], "failed")
         child._credential_pool.release_lease.assert_called_once_with("cred-a")
 
 
@@ -1691,7 +1742,7 @@ class TestDelegateHeartbeat(unittest.TestCase):
                 parent_agent=parent,
             )
 
-        self.assertEqual(result["status"], "error")
+        self.assertEqual(result["status"], "failed")
 
         # Verify heartbeat stopped
         count_after = len(touch_calls)

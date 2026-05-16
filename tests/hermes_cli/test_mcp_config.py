@@ -442,6 +442,25 @@ class TestMcpTest:
         assert "Connected" in out
         assert "Tools discovered: 2" in out
 
+    def test_test_disabled_server_reports_config_state(self, tmp_path, capsys, monkeypatch):
+        _seed_config(tmp_path, {
+            "ink": {"url": "https://mcp.ml.ink/mcp", "enabled": False},
+        })
+
+        def mock_probe(name, config, **kw):
+            return [("create_service", "Deploy")]
+
+        monkeypatch.setattr(
+            "hermes_cli.mcp_config._probe_single_server", mock_probe
+        )
+        from hermes_cli.mcp_config import cmd_mcp_test
+
+        cmd_mcp_test(_make_args(name="ink"))
+        out = capsys.readouterr().out
+        assert "disabled" in out
+        assert "probing live connectivity anyway" in out
+        assert "Connected" in out
+
 
 # ---------------------------------------------------------------------------
 # Tests: env var interpolation
@@ -599,4 +618,3 @@ class TestMcpLogin:
         cmd_mcp_login(_make_args(name="srv"))
         out = capsys.readouterr().out
         assert "no URL" in out or "not an OAuth" in out
-

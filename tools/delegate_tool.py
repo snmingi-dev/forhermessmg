@@ -137,6 +137,37 @@ _MIN_SPAWN_DEPTH = 1
 _MAX_SPAWN_DEPTH_CAP = 3
 
 
+def _looks_like_error_output(content: str) -> bool:
+    """Conservative detector for tool-result previews.
+
+    Avoid treating normal output like "0 errors" as a failed tool while still
+    catching structured errors and classic first-line error markers.
+    """
+    if not content:
+        return False
+
+    head = content.lstrip()
+    if head.startswith("{") or head.startswith("["):
+        try:
+            parsed = json.loads(content)
+        except Exception:
+            parsed = None
+        if isinstance(parsed, dict):
+            if parsed.get("error"):
+                return True
+            status = str(parsed.get("status") or "").strip().lower()
+            if status in {"error", "failed", "failure", "timeout"}:
+                return True
+
+    first = content.splitlines()[0].strip().lower() if content.splitlines() else ""
+    return (
+        first.startswith("error:")
+        or first.startswith("failed:")
+        or first.startswith("traceback ")
+        or first.startswith("exception:")
+    )
+
+
 # ---------------------------------------------------------------------------
 # Runtime state: pause flag + active subagent registry
 #
@@ -1566,7 +1597,7 @@ def _run_single_child(
                             if is_timeout
                             else str(_timeout_exc)
                         ),
-                        status="timeout" if is_timeout else "error",
+                        status="timeout" if is_timeout else "failed",
                         duration_seconds=duration,
                         summary="",
                     )
@@ -1594,7 +1625,7 @@ def _run_single_child(
 
             return {
                 "task_index": task_index,
-                "status": "timeout" if is_timeout else "error",
+                "status": "timeout" if is_timeout else "failed",
                 "summary": None,
                 "error": _err,
                 "exit_reason": "timeout" if is_timeout else "error",
@@ -1624,11 +1655,10 @@ def _run_single_child(
 
         if interrupted:
             status = "interrupted"
-        elif summary:
-            # A summary means the subagent produced usable output.
-            # exit_reason ("completed" vs "max_iterations") already
-            # tells the parent *how* the task ended.
+        elif completed:
             status = "completed"
+        elif summary:
+            status = "incomplete"
         else:
             status = "failed"
 
@@ -1716,6 +1746,12 @@ def _run_single_child(
                 else 0.0
             ),
         }
+        if status == "incomplete":
+            entry["incomplete"] = True
+            entry["error"] = result.get(
+                "error",
+                "Partial subagent result: child reached max_iterations before reporting completion.",
+            )
         if status == "failed":
             entry["error"] = result.get("error", "Subagent did not produce a response.")
 
@@ -1831,9 +1867,10 @@ def _run_single_child(
                 logger.debug("Progress callback failure relay failed: %s", e)
         return {
             "task_index": task_index,
-            "status": "error",
+            "status": "failed",
             "summary": None,
             "error": str(exc),
+            "exit_reason": "error",
             "api_calls": 0,
             "duration_seconds": duration,
             "_child_role": getattr(child, "_delegate_role", None),

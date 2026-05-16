@@ -535,6 +535,15 @@ def cmd_mcp_test(args):
     cfg = servers[name]
     print()
     print(color(f"  Testing '{name}'...", Colors.CYAN))
+    enabled = cfg.get("enabled", True)
+    if isinstance(enabled, str):
+        enabled = enabled.lower() in {"true", "1", "yes"}
+    elif isinstance(enabled, int):
+        enabled = enabled != 0
+    else:
+        enabled = bool(enabled)
+    if not enabled:
+        _warning("Config state: disabled — probing live connectivity anyway")
 
     # Show transport info
     if "url" in cfg:
