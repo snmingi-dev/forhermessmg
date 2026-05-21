@@ -104,6 +104,189 @@ def _scan_memory_content(content: str) -> Optional[str]:
     return None
 
 
+_BUILTIN_MEMORY_ROUTE = "built_in_memory"
+_BUILTIN_USER_ROUTE = "built_in_user"
+_ROUTE_SESSION_SEARCH = "session_search"
+_ROUTE_OBSIDIAN = "obsidian"
+_ROUTE_SKILL = "skill"
+
+_GENERIC_PREFERENCE_TOKENS = {
+    "user", "prefers", "prefer", "preference", "preferences", "answers",
+    "answer", "response", "responses", "style", "사용자", "선호", "답변",
+}
+
+_PREFERENCE_TOKEN_ALIASES = {
+    "brief": "concise",
+    "short": "concise",
+    "compact": "concise",
+    "concise": "concise",
+    "짧게": "concise",
+    "간결": "concise",
+    "압축": "concise",
+}
+
+
+def _route_result(
+    *,
+    route: str,
+    allowed: bool,
+    reason: str,
+    recommended_action: str = "",
+    action: str = "add",
+) -> Dict[str, Any]:
+    result: Dict[str, Any] = {
+        "route": route,
+        "allowed": allowed,
+        "reason": reason,
+        "action": action,
+    }
+    if recommended_action:
+        result["recommended_action"] = recommended_action
+    return result
+
+
+def _tokens_for_cluster(text: str) -> set[str]:
+    tokens: set[str] = set()
+    for token in re.findall(r"[\w가-힣]+", text.lower()):
+        if len(token) <= 2 or token in _GENERIC_PREFERENCE_TOKENS:
+            continue
+        tokens.add(_PREFERENCE_TOKEN_ALIASES.get(token, token))
+    return tokens
+
+
+def _looks_like_preference(text: str) -> bool:
+    lowered = text.lower()
+    return bool(re.search(r"\b(prefers?|preference|likes?|dislikes?)\b|선호|말투|답변", lowered))
+
+
+def _has_similar_user_preference(content: str, existing_entries: List[str]) -> bool:
+    if not _looks_like_preference(content):
+        return False
+    candidate_tokens = _tokens_for_cluster(content)
+    if not candidate_tokens:
+        return False
+    for entry in existing_entries:
+        if not _looks_like_preference(entry):
+            continue
+        if candidate_tokens & _tokens_for_cluster(entry):
+            return True
+    return False
+
+
+def _looks_like_task_progress(text: str) -> bool:
+    lowered = text.lower()
+    if re.search(r"\b[0-9a-f]{7,40}\b", lowered) and re.search(
+        r"\b(commit|committed|baseline|test|tests|passed|failed|patch|patched|complete|completed)\b|커밋|테스트|통과|실패|패치|완료",
+        lowered,
+    ):
+        return True
+    task_patterns = [
+        r"\b(commit|committed|baseline)\b",
+        r"\b(pr|pull request|issue)\s*#?\d+\b",
+        r"\b(test|tests|pytest|smoke|rollout|verification)\b.*\b(passed|failed|complete|completed|done)\b",
+        r"\b(patched|patch applied|verified rollout|rollout script passed)\b",
+        r"\b(dirty tree|dirty worktree|skip-worktree|current status|current output path)\b",
+        r"이번|방금|현재|최근|커밋|테스트.*(통과|실패)|패치.*(완료|적용)|산출물.*위치",
+    ]
+    return any(re.search(pattern, lowered) for pattern in task_patterns)
+
+
+def _looks_like_workflow(text: str) -> bool:
+    lowered = text.lower()
+    if re.search(r"\brun\s+[^.\n]+\bthen\b", lowered):
+        return True
+    if re.search(r"\b(to verify|verification steps?|workflow|playbook)\b", lowered) and re.search(
+        r"\b(run|execute|inspect|check|pytest|script|command)\b", lowered
+    ):
+        return True
+    if re.search(r"검증.*(실행|확인)|절차|워크플로우", lowered):
+        return True
+    return False
+
+
+def _looks_like_long_policy(text: str) -> bool:
+    if len(text) < 220:
+        return False
+    lowered = text.lower()
+    policy_terms = (
+        "policy", "memory bridge", "built-in memory", "routing", "route",
+        "operational", "reasoning", "obsidian", "memento", "skill",
+        "정책", "라우팅", "운영", "근거",
+    )
+    return any(term in lowered for term in policy_terms)
+
+
+def classify_memory_candidate(
+    target: str,
+    content: str,
+    *,
+    existing_entries: Optional[List[str]] = None,
+    operation: str = "add",
+) -> Dict[str, Any]:
+    """Classify whether a candidate belongs in always-injected built-in memory."""
+    content = (content or "").strip()
+    existing_entries = existing_entries or []
+
+    if target not in {"memory", "user"}:
+        return _route_result(
+            route="reject",
+            allowed=False,
+            reason="Invalid built-in memory target.",
+            recommended_action="Use target='memory' or target='user'.",
+            action=operation,
+        )
+
+    if _looks_like_task_progress(content):
+        return _route_result(
+            route=_ROUTE_SESSION_SEARCH,
+            allowed=False,
+            reason="Looks like task progress, patch/test status, commit state, or another short-half-life cache.",
+            recommended_action="Do not save to MEMORY.md/USER.md; rely on session_search or document durable context in Obsidian.",
+            action=operation,
+        )
+
+    if _looks_like_workflow(content):
+        return _route_result(
+            route=_ROUTE_SKILL,
+            allowed=False,
+            reason="Looks like a reusable command sequence or verification workflow.",
+            recommended_action="Save this as a skill if it is reusable; otherwise keep it in session notes.",
+            action=operation,
+        )
+
+    if _looks_like_long_policy(content):
+        return _route_result(
+            route=_ROUTE_OBSIDIAN,
+            allowed=False,
+            reason="Looks like long policy, operational narrative, or multi-sentence reasoning.",
+            recommended_action="Write or update an Obsidian note; keep built-in memory to compact anchors only.",
+            action=operation,
+        )
+
+    if target == "user":
+        if operation == "add" and _has_similar_user_preference(content, existing_entries):
+            return _route_result(
+                route=_BUILTIN_USER_ROUTE,
+                allowed=False,
+                reason="Looks like an existing user-preference cluster; merge instead of appending a new entry.",
+                recommended_action="Use memory(action='replace', target='user') to merge this into the existing compact preference entry.",
+                action="replace",
+            )
+        return _route_result(
+            route=_BUILTIN_USER_ROUTE,
+            allowed=True,
+            reason="Stable user profile/preference candidates may use built-in USER.md.",
+            action=operation,
+        )
+
+    return _route_result(
+        route=_BUILTIN_MEMORY_ROUTE,
+        allowed=True,
+        reason="Candidate does not match blocked short-half-life, workflow, or long-policy routes.",
+        action=operation,
+    )
+
+
 class MemoryStore:
     """
     Bounded curated memory with file persistence. One instance per AIAgent.
@@ -221,6 +404,18 @@ class MemoryStore:
             return self.user_char_limit
         return self.memory_char_limit
 
+    @staticmethod
+    def _route_rejection_response(classification: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "success": False,
+            "error": "Candidate does not belong in always-injected built-in memory.",
+            "route": classification.get("route"),
+            "reason": classification.get("reason"),
+            "recommended_action": classification.get("recommended_action"),
+            "action": classification.get("action", "add"),
+            "allowed_builtin_routes": [_BUILTIN_MEMORY_ROUTE, _BUILTIN_USER_ROUTE],
+        }
+
     def add(self, target: str, content: str) -> Dict[str, Any]:
         """Append a new entry. Returns error if it would exceed the char limit."""
         content = content.strip()
@@ -241,7 +436,11 @@ class MemoryStore:
 
             # Reject exact duplicates
             if content in entries:
-                return self._success_response(target, "Entry already exists (no duplicate added).")
+                return self._success_response(
+                    target,
+                    "Entry already exists (no duplicate added).",
+                    changed=False,
+                )
 
             # Calculate what the new total would be
             new_entries = entries + [content]
@@ -259,6 +458,15 @@ class MemoryStore:
                     "current_entries": entries,
                     "usage": f"{current:,}/{limit:,}",
                 }
+
+            classification = classify_memory_candidate(
+                target,
+                content,
+                existing_entries=entries,
+                operation="add",
+            )
+            if not classification.get("allowed", False):
+                return self._route_rejection_response(classification)
 
             entries.append(content)
             self._set_entries(target, entries)
@@ -318,6 +526,15 @@ class MemoryStore:
                     ),
                 }
 
+            classification = classify_memory_candidate(
+                target,
+                new_content,
+                existing_entries=entries,
+                operation="replace",
+            )
+            if not classification.get("allowed", False):
+                return self._route_rejection_response(classification)
+
             entries[idx] = new_content
             self._set_entries(target, entries)
             self.save_to_disk(target)
@@ -373,7 +590,7 @@ class MemoryStore:
 
     # -- Internal helpers --
 
-    def _success_response(self, target: str, message: str = None) -> Dict[str, Any]:
+    def _success_response(self, target: str, message: str = None, *, changed: bool = True) -> Dict[str, Any]:
         entries = self._entries_for(target)
         current = self._char_count(target)
         limit = self._char_limit(target)
@@ -385,6 +602,7 @@ class MemoryStore:
             "entries": entries,
             "usage": f"{pct}% — {current:,}/{limit:,} chars",
             "entry_count": len(entries),
+            "changed": changed,
         }
         if message:
             resp["message"] = message
@@ -515,24 +733,24 @@ def check_memory_requirements() -> bool:
 MEMORY_SCHEMA = {
     "name": "memory",
     "description": (
-        "Save durable information to persistent memory that survives across sessions. "
-        "Memory is injected into future turns, so keep it compact and focused on facts "
-        "that will still matter later.\n\n"
-        "WHEN TO SAVE (do this proactively, don't wait to be asked):\n"
-        "- User corrects you or says 'remember this' / 'don't do that again'\n"
-        "- User shares a preference, habit, or personal detail (name, role, timezone, coding style)\n"
-        "- You discover something about the environment (OS, installed tools, project structure)\n"
-        "- You learn a convention, API quirk, or workflow specific to this user's setup\n"
-        "- You identify a stable fact that will be useful again in future sessions\n\n"
-        "PRIORITY: User preferences and corrections > environment facts > procedural knowledge. "
-        "The most valuable memory prevents the user from having to repeat themselves.\n\n"
-        "Do NOT save task progress, session outcomes, completed-work logs, or temporary TODO "
-        "state to memory; use session_search to recall those from past transcripts.\n"
-        "If you've discovered a new way to do something, solved a problem that could be "
-        "necessary later, save it as a skill with the skill tool.\n\n"
+        "Save durable information to built-in MD memory (MEMORY.md/USER.md). "
+        "This store is injected into future system prompts, so admission is based on "
+        "route class and half-life, not available capacity. A usage warning is "
+        "telemetry only; wrong-route entries are rejected even when space remains.\n\n"
+        "WHEN BUILT-IN IS RIGHT:\n"
+        "- Stable user preferences, identity facts, communication style, or standing corrections\n"
+        "- Stable environment anchors needed across many sessions\n"
+        "- Recurring gotchas or conventions that directly change future behavior\n\n"
+        "ROUTE ELSEWHERE:\n"
+        "- Do NOT save task progress, session outcomes, completed-work logs, commit/PR/test/patch "
+        "status, current operational state, or temporary TODO state; use session_search or Obsidian.\n"
+        "- Long policy, analysis, patch notes, and project state -> Obsidian.\n"
+        "- Short durable facts/gotchas that do not need every-session injection -> external memory such as Memento.\n"
+        "- Reusable workflows, command sequences, verification recipes, or debugging playbooks -> skill.\n"
+        "- If a user preference matches an existing cluster, use replace/merge instead of add.\n\n"
         "TWO TARGETS:\n"
         "- 'user': who the user is -- name, role, preferences, communication style, pet peeves\n"
-        "- 'memory': your notes -- environment facts, project conventions, tool quirks, lessons learned\n\n"
+        "- 'memory': agent notes -- stable environment anchors, project conventions, tool quirks, recurring gotchas\n\n"
         "ACTIONS: add (new entry), replace (update existing -- old_text identifies it), "
         "remove (delete -- old_text identifies it).\n\n"
         "SKIP: trivial/obvious info, things easily re-discovered, raw data dumps, and temporary task state."
@@ -580,7 +798,3 @@ registry.register(
     check_fn=check_memory_requirements,
     emoji="🧠",
 )
-
-
-
-
