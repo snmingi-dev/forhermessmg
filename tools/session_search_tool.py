@@ -100,11 +100,41 @@ def _shape_message(m: Dict[str, Any], anchor_id: Optional[int] = None) -> Dict[s
         entry["tool_calls"] = m.get("tool_calls")
     if m.get("tool_call_id"):
         entry["tool_call_id"] = m.get("tool_call_id")
+    if m.get("platform_message_id"):
+        entry["platform_message_id"] = m.get("platform_message_id")
     if anchor_id is not None and m.get("id") == anchor_id:
         entry["anchor"] = True
     # Strip None values to keep payload tight, but always keep content
     # (absent content is meaningful — tool-call-only assistant turns).
     return {k: v for k, v in entry.items() if v is not None or k in ("content",)}
+
+
+def _build_evidence_anchor(
+    *,
+    session_id: str,
+    anchor_id: int,
+    messages: List[Dict[str, Any]],
+    bookend_start: Optional[List[Dict[str, Any]]] = None,
+    bookend_end: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Build a Darc-style exact evidence pointer for session_search results."""
+    anchor = next((m for m in messages if m.get("id") == anchor_id), {})
+    anchor_data: Dict[str, Any] = {
+        "session_id": session_id,
+        "message_id": anchor_id,
+    }
+    if anchor.get("role"):
+        anchor_data["role"] = anchor.get("role")
+    if anchor.get("platform_message_id"):
+        anchor_data["platform_message_id"] = anchor.get("platform_message_id")
+
+    return {
+        "anchor": anchor_data,
+        "scroll": {"session_id": session_id, "around_message_id": anchor_id},
+        "window_message_ids": [m.get("id") for m in messages if m.get("id") is not None],
+        "bookend_start_ids": [m.get("id") for m in (bookend_start or []) if m.get("id") is not None],
+        "bookend_end_ids": [m.get("id") for m in (bookend_end or []) if m.get("id") is not None],
+    }
 
 
 def _list_recent_sessions(db, limit: int, current_session_id: str = None) -> str:
@@ -253,6 +283,7 @@ def _scroll(
             success=False,
         )
 
+    shaped_messages = [_shape_message(m, anchor_id=around_message_id) for m in messages]
     response = {
         "success": True,
         "mode": "scroll",
@@ -265,7 +296,12 @@ def _scroll(
             "title": session_meta.get("title"),
         },
         "window": window,
-        "messages": [_shape_message(m, anchor_id=around_message_id) for m in messages],
+        "messages": shaped_messages,
+        "evidence": _build_evidence_anchor(
+            session_id=session_id,
+            anchor_id=around_message_id,
+            messages=shaped_messages,
+        ),
         "messages_before": view.get("messages_before", 0),
         "messages_after": view.get("messages_after", 0),
     }
@@ -344,6 +380,9 @@ def _discover(
         except Exception:
             session_meta = {}
 
+        shaped_start = [_shape_message(m) for m in (view.get("bookend_start") or [])]
+        shaped_messages = [_shape_message(m, anchor_id=msg_id) for m in (view.get("window") or [])]
+        shaped_end = [_shape_message(m) for m in (view.get("bookend_end") or [])]
         entry = {
             "session_id": hit_sid,
             "when": _format_timestamp(
@@ -355,9 +394,16 @@ def _discover(
             "matched_role": match_info.get("role"),
             "match_message_id": msg_id,
             "snippet": match_info.get("snippet") or "",
-            "bookend_start": [_shape_message(m) for m in (view.get("bookend_start") or [])],
-            "messages": [_shape_message(m, anchor_id=msg_id) for m in (view.get("window") or [])],
-            "bookend_end": [_shape_message(m) for m in (view.get("bookend_end") or [])],
+            "bookend_start": shaped_start,
+            "messages": shaped_messages,
+            "bookend_end": shaped_end,
+            "evidence": _build_evidence_anchor(
+                session_id=hit_sid,
+                anchor_id=msg_id,
+                messages=shaped_messages,
+                bookend_start=shaped_start,
+                bookend_end=shaped_end,
+            ),
             "messages_before": view.get("messages_before", 0),
             "messages_after": view.get("messages_after", 0),
         }

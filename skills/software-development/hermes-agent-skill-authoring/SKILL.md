@@ -61,6 +61,21 @@ metadata:
 - Full SKILL.md: ≤ 100,000 chars (enforced as `MAX_SKILL_CONTENT_CHARS`, ~36k tokens).
 - Peer skills in `software-development/` sit at **8-14k chars**. Aim for that range. If you're pushing past 20k, split into `references/*.md` and reference them from SKILL.md.
 
+## Skill Quality Rubric
+
+Use this lightweight Waza-style rubric before adding or promoting a skill. A skill should score well on concrete operational value, not length.
+
+| Dimension | Good signal | Weak signal |
+|---|---|---|
+| Trigger clarity | The skill says exactly when to load it and what not to use it for | Generic “best practices” with no trigger boundary |
+| Actionability | Numbered workflow, exact commands, file paths, or decision tables | Inspirational prose that does not change behavior |
+| Verification | Focused tests, lint, screenshots, source checks, or explicit review gates | “Should work” with no exit criteria |
+| Pitfalls | Names common failure modes and how to avoid or recover | No gotchas, or vague warnings |
+| Ownership fit | Extends the smallest relevant existing skill or creates a clearly missing category | Duplicates another skill or installs a competing framework by habit |
+| Context hygiene | References large material through `references/`, templates, or scripts | Dumps long docs into the hot path |
+
+If a proposed skill fails trigger clarity or verification, keep it as a patch note/reference until the workflow is proven. Prefer patching an existing skill over creating a sibling when overlap is high.
+
 ## Peer-Matched Structure
 
 Every in-repo skill follows roughly:

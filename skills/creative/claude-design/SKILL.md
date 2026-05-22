@@ -403,6 +403,18 @@ Avoid common AI design sludge:
 
 Minimal is not automatically good. Dense is not automatically cluttered. Choose intentionally.
 
+### Hallmark-style final audit gate
+
+Before reporting a design artifact as done, run a short anti-slop audit:
+
+1. **Evidence:** every metric, quote, customer claim, map, chart, or benchmark must come from supplied/source data or be clearly labeled as placeholder/draft.
+2. **Specificity:** replace generic labels like “Insights,” “Growth,” “Scale,” and “Optimize” with artifact-specific language or remove the section.
+3. **Hierarchy:** check that type, spacing, alignment, density, and contrast create the hierarchy before boxes, icons, glows, or gradients are used.
+4. **Redundancy:** remove decorative cards, icons, stats, and feature blocks that do not change user understanding.
+5. **Viewport check:** inspect the primary viewport with browser/screenshot tools when available; fix console errors, clipped text, unreadable contrast, and accidental scroll traps before final response.
+
+If the audit finds a fake number or unsupported claim, remove it or mark it as placeholder rather than making it look authoritative.
+
 ## Typography
 
 Use the existing type system if one exists.

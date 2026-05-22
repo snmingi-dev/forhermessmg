@@ -38,6 +38,7 @@ def test_default_config_is_soft_warning_only_with_hard_stop_disabled():
 
     assert cfg.warnings_enabled is True
     assert cfg.hard_stop_enabled is False
+    assert cfg.input_risk_scan_enabled is True
     assert cfg.exact_failure_warn_after == 2
     assert cfg.same_tool_failure_warn_after == 3
     assert cfg.no_progress_warn_after == 2
@@ -46,11 +47,18 @@ def test_default_config_is_soft_warning_only_with_hard_stop_disabled():
     assert cfg.no_progress_block_after == 5
 
 
+def test_default_config_exposes_input_risk_scan_toggle():
+    from hermes_cli.config import DEFAULT_CONFIG
+
+    assert DEFAULT_CONFIG["tool_loop_guardrails"]["input_risk_scan_enabled"] is True
+
+
 def test_config_parses_nested_warn_and_hard_stop_thresholds():
     cfg = ToolCallGuardrailConfig.from_mapping(
         {
             "warnings_enabled": False,
             "hard_stop_enabled": True,
+            "input_risk_scan_enabled": False,
             "warn_after": {
                 "exact_failure": 3,
                 "same_tool_failure": 4,
@@ -66,6 +74,7 @@ def test_config_parses_nested_warn_and_hard_stop_thresholds():
 
     assert cfg.warnings_enabled is False
     assert cfg.hard_stop_enabled is True
+    assert cfg.input_risk_scan_enabled is False
     assert cfg.exact_failure_warn_after == 3
     assert cfg.same_tool_failure_warn_after == 4
     assert cfg.no_progress_warn_after == 5
