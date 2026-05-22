@@ -270,6 +270,10 @@ $GAPI sheets update SHEET_ID "Sheet1!A1:B2" --values '[["Name","Score"],["Alice"
 
 # Append rows
 $GAPI sheets append SHEET_ID "Sheet1!A:C" --values '[["new","row","data"]]'
+
+# Post-condition verification for generated/exported CSV/XLSX artifacts
+python skills/productivity/google-workspace/scripts/verify_spreadsheet.py expected.csv actual.csv
+python skills/productivity/google-workspace/scripts/verify_spreadsheet.py expected.csv actual.csv --json
 ```
 
 ### Docs
@@ -305,6 +309,7 @@ All commands return JSON. Parse with `jq` or read directly. Key fields:
 - **Contacts list**: `[{name, emails: [...], phones: [...]}]`
 - **Sheets get**: `[[cell, cell, ...], ...]`
 - **Sheets create**: `{status: "created", spreadsheetId, title, spreadsheetUrl}`
+- **Spreadsheet verify script**: `{passed, format, summary, diff_count, differences}` with concrete cell/formula diffs
 - **Docs create**: `{status: "created", documentId, title, url}`
 - **Docs append**: `{status: "appended", documentId, inserted_at, characters}`
 

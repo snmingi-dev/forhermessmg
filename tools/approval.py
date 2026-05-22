@@ -863,6 +863,23 @@ def _get_cron_approval_mode() -> str:
         return "deny"
 
 
+def _input_risk_scan_enabled() -> bool:
+    """Return whether local Unicode/homograph command-risk scanning is enabled."""
+    try:
+        from hermes_cli.config import load_config
+        config = load_config()
+        value = cfg_get(
+            config,
+            "tool_loop_guardrails",
+            "input_risk_scan_enabled",
+            default=True,
+        )
+        return is_truthy_value(value, default=True)
+    except Exception as exc:
+        logger.debug("Failed to load input-risk scan config: %s", exc, exc_info=True)
+        return True
+
+
 def _smart_approve(command: str, description: str) -> str:
     """Use the auxiliary LLM to assess risk and decide approval.
 
@@ -1040,6 +1057,36 @@ def _format_tirith_description(tirith_result: dict) -> str:
     return "Security scan — " + "; ".join(parts)
 
 
+def _scan_local_input_risks(command: str) -> list[dict]:
+    """Run the pure local input-risk scanner for command text.
+
+    This is a fail-open belt-and-suspenders check: Tirith remains the richer
+    external scanner, but Unicode bidi/zero-width/homograph URL warnings should
+    still reach the approval prompt if Tirith is missing or returns allow.
+    """
+    try:
+        from agent.input_risk_scanner import scan_text_for_prompt_injection_risks
+        return scan_text_for_prompt_injection_risks(command)
+    except Exception as exc:
+        logger.debug("local input risk scan failed: %s", exc, exc_info=True)
+        return []
+
+
+def _format_input_risk_description(findings: list[dict]) -> str:
+    parts = []
+    for finding in findings[:5]:
+        severity = str(finding.get("severity") or "").strip()
+        code = str(finding.get("code") or "input_risk").strip()
+        detail = str(finding.get("detail") or "").strip()
+        label = f"[{severity}] {code}" if severity else code
+        parts.append(f"{label}: {detail}" if detail else label)
+    if not parts:
+        return "Input risk scan: suspicious text detected"
+    if len(findings) > len(parts):
+        parts.append(f"+{len(findings) - len(parts)} more")
+    return "Input risk scan — " + "; ".join(parts)
+
+
 def check_all_command_guards(command: str, env_type: str,
                              approval_callback=None) -> dict:
     """Run all pre-exec security checks and return a single approval decision.
@@ -1115,13 +1162,17 @@ def check_all_command_guards(command: str, env_type: str,
     except ImportError:
         pass  # tirith module not installed — allow
 
+    # Local input-risk fallback — catches Unicode bidi/zero-width/homograph URL
+    # issues even when Tirith is unavailable or returns allow.
+    input_risks = _scan_local_input_risks(command) if _input_risk_scan_enabled() else []
+
     # Dangerous command check (detection only, no approval)
     is_dangerous, pattern_key, description = detect_dangerous_command(command)
 
     # --- Phase 2: Decide ---
 
     # Collect warnings that need approval
-    warnings = []  # list of (pattern_key, description, is_tirith)
+    warnings = []  # list of (pattern_key, description, is_content_level)
 
     session_key = get_current_session_key()
 
@@ -1136,6 +1187,12 @@ def check_all_command_guards(command: str, env_type: str,
         tirith_desc = _format_tirith_description(tirith_result)
         if not is_approved(session_key, tirith_key):
             warnings.append((tirith_key, tirith_desc, True))
+
+    if input_risks:
+        risk_codes = sorted({str(r.get("code") or "input_risk") for r in input_risks})
+        input_key = "input-risk:" + "+".join(risk_codes)
+        if not is_approved(session_key, input_key):
+            warnings.append((input_key, _format_input_risk_description(input_risks), True))
 
     if is_dangerous:
         if not is_approved(session_key, pattern_key):

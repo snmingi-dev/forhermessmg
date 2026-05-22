@@ -214,6 +214,7 @@ async def test_agents_command_reports_active_agents_and_processes(monkeypatch):
 
     assert "**Active agents:** 1" in result
     assert "**Running background processes:** 1" in result
+    assert "**Status board:** 2 tracked: 2 working" in result
     assert "proc-1" in result
     running_agent.interrupt.assert_not_called()
 

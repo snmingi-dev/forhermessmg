@@ -9428,6 +9428,7 @@ class GatewayRunner:
     async def _handle_agents_command(self, event: MessageEvent) -> str:
         """Handle /agents command - list active agents and running tasks."""
         from tools.process_registry import format_uptime_short, process_registry
+        from agent.status_board import build_status_board
 
         now = time.time()
         current_session_key = self._session_key_for_source(event.source)
@@ -9501,6 +9502,20 @@ class GatewayRunner:
                 )
             if len(running_processes) > 12:
                 lines.append(t("gateway.agents.more", count=len(running_processes) - 12))
+
+        board = build_status_board(
+            subagents=[
+                {
+                    "id": row["session_key"],
+                    "status": "queued" if not row["session_id"] else "working",
+                    "goal": row["model"] or row["session_id"] or row["session_key"],
+                }
+                for row in agent_rows
+            ],
+            processes=running_processes,
+        )
+        if board.get("items"):
+            lines.extend(["", f"**Status board:** {board.get('headline')}"])
 
         lines.extend(
             [

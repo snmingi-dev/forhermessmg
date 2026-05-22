@@ -634,6 +634,26 @@ def _format_session_search_result(result: Optional[str]) -> Optional[str]:
         summary = str(item.get("summary") or item.get("preview") or "").strip()
         if summary:
             lines.append("  " + _truncate_text(" ".join(summary.split()), limit=500))
+        evidence = item.get("evidence") if isinstance(item.get("evidence"), dict) else None
+        if evidence:
+            anchor = evidence.get("anchor") if isinstance(evidence.get("anchor"), dict) else {}
+            anchor_sid = str(anchor.get("session_id") or sid)
+            message_id = anchor.get("message_id")
+            if message_id is not None:
+                bits = [f"Evidence: `{anchor_sid}#{message_id}`"]
+                if anchor.get("role"):
+                    bits.append(f"role `{anchor.get('role')}`")
+                if anchor.get("platform_message_id"):
+                    bits.append(f"platform `{anchor.get('platform_message_id')}`")
+                lines.append("  " + " · ".join(bits))
+            scroll = evidence.get("scroll") if isinstance(evidence.get("scroll"), dict) else {}
+            scroll_sid = scroll.get("session_id") or anchor_sid
+            around_id = scroll.get("around_message_id") or message_id
+            if scroll_sid and around_id is not None:
+                lines.append(
+                    "  Scroll: "
+                    f"`session_search(session_id=\"{scroll_sid}\", around_message_id={around_id})`"
+                )
     return _truncate_text("\n".join(lines), limit=7000)
 
 
