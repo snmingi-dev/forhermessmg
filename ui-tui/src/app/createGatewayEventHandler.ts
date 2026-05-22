@@ -58,6 +58,7 @@ const KNOWN_SUBAGENT_STATUSES = new Set<SubagentStatus>([
   'completed',
   'error',
   'failed',
+  'incomplete',
   'interrupted',
   'queued',
   'running',
@@ -200,9 +201,14 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
 
   // Terminal statuses are never overwritten by late-arriving live events —
   // otherwise a stale `subagent.start` / `spawn_requested` can clobber a
-  // terminal state from complete (failed/interrupted/timeout/error).
+  // terminal state from complete (failed/incomplete/interrupted/timeout/error).
   const isTerminalStatus = (s: SubagentProgress['status']) =>
-    s === 'completed' || s === 'error' || s === 'failed' || s === 'interrupted' || s === 'timeout'
+    s === 'completed' ||
+    s === 'error' ||
+    s === 'failed' ||
+    s === 'incomplete' ||
+    s === 'interrupted' ||
+    s === 'timeout'
 
   const keepTerminalElseRunning = (s: SubagentProgress['status']) => (isTerminalStatus(s) ? s : 'running')
 

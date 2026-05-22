@@ -329,7 +329,7 @@ function SubagentAccordion({
   const statusTone: 'dim' | 'error' | 'warn' =
     item.status === 'error' || item.status === 'failed'
       ? 'error'
-      : item.status === 'interrupted' || item.status === 'timeout'
+      : item.status === 'incomplete' || item.status === 'interrupted' || item.status === 'timeout'
         ? 'warn'
         : 'dim'
 

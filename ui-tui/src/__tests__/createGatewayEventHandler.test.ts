@@ -870,6 +870,37 @@ describe('createGatewayEventHandler', () => {
     expect(getTurnState().subagents.find(s => s.id === 'sa-weird')?.status).toBe('completed')
   })
 
+  it('preserves incomplete subagent.complete status and ignores stale live events', () => {
+    const appended: Msg[] = []
+    const onEvent = createGatewayEventHandler(buildCtx(appended))
+
+    onEvent({
+      payload: { goal: 'partial child', subagent_id: 'sa-partial', task_index: 3 },
+      type: 'subagent.start'
+    } as any)
+    onEvent({
+      payload: { goal: 'partial child', status: 'incomplete', subagent_id: 'sa-partial', task_index: 3 },
+      type: 'subagent.complete'
+    } as any)
+
+    expect(getTurnState().subagents.find(s => s.id === 'sa-partial')?.status).toBe('incomplete')
+
+    onEvent({
+      payload: { goal: 'partial child', subagent_id: 'sa-partial', task_index: 3 },
+      type: 'subagent.start'
+    } as any)
+    onEvent({
+      payload: { goal: 'partial child', subagent_id: 'sa-partial', task_index: 3 },
+      type: 'subagent.spawn_requested'
+    } as any)
+    onEvent({
+      payload: { goal: 'partial child', subagent_id: 'sa-partial', task_index: 3, text: 'late note' },
+      type: 'subagent.progress'
+    } as any)
+
+    expect(getTurnState().subagents.find(s => s.id === 'sa-partial')?.status).toBe('incomplete')
+  })
+
   it('drops stale reasoning/tool/todos events after ctrl-c until the next message starts', () => {
     // Repro for the discord report: ctrl-c interrupts, but late reasoning/tool
     // events from the still-winding-down agent loop kept populating the UI for

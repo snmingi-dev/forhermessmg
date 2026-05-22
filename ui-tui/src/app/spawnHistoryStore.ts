@@ -25,6 +25,7 @@ const KNOWN_SUBAGENT_STATUSES = new Set<SubagentStatus>([
   'completed',
   'error',
   'failed',
+  'incomplete',
   'interrupted',
   'queued',
   'running',

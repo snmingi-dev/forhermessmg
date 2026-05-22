@@ -1114,6 +1114,33 @@ class TestAgentCacheIdleResume:
         # Post-release: client reference is dropped (memory freed).
         assert agent.client is None
 
+    def test_release_clients_records_partial_cleanup_failures(self):
+        """Soft cleanup should keep going while surfacing child/client failures."""
+        from run_agent import AIAgent
+
+        agent = AIAgent(
+            model="anthropic/claude-sonnet-4", api_key="test",
+            base_url="https://openrouter.ai/api/v1", provider="openrouter",
+            max_iterations=5, quiet_mode=True,
+            skip_context_files=True, skip_memory=True,
+            session_id="release-failure-session",
+        )
+
+        child = MagicMock()
+        child.release_clients.side_effect = RuntimeError("child release boom")
+        child.close.return_value = None
+        agent._active_children.append(child)
+        agent._close_openai_client = MagicMock(return_value="RuntimeError: client close boom")
+
+        agent.release_clients()
+
+        assert agent.client is None
+        assert child.close.called
+        assert agent._last_cleanup_failures == [
+            {"step": "child.release_clients", "error": "RuntimeError: child release boom"},
+            {"step": "client.close", "error": "RuntimeError: client close boom"},
+        ]
+
     def test_close_vs_release_full_teardown_difference(self, monkeypatch):
         """close() tears down task state; release_clients() does not.
 
@@ -1160,6 +1187,40 @@ class TestAgentCacheIdleResume:
         # Only agent_b's task_id should appear in cleanup calls.
         assert "hard-session" in vm_calls
         assert "soft-session" not in vm_calls
+
+    def test_close_records_partial_cleanup_failures_and_continues(self, monkeypatch):
+        """Hard teardown should report cleanup failures without stopping later steps."""
+        from run_agent import AIAgent
+        import run_agent as _ra
+        from tools import process_registry as _pr
+
+        agent = AIAgent(
+            model="anthropic/claude-sonnet-4", api_key="test",
+            base_url="https://openrouter.ai/api/v1", provider="openrouter",
+            max_iterations=5, quiet_mode=True,
+            skip_context_files=True, skip_memory=True,
+            session_id="hard-failure-session",
+        )
+
+        child = MagicMock()
+        child.close.side_effect = RuntimeError("child close boom")
+        agent._active_children.append(child)
+
+        monkeypatch.setattr(_pr.process_registry, "kill_all", lambda **kw: (_ for _ in ()).throw(RuntimeError("kill boom")))
+        monkeypatch.setattr(_ra, "cleanup_vm", lambda tid: (_ for _ in ()).throw(RuntimeError("vm boom")))
+        monkeypatch.setattr(_ra, "cleanup_browser", lambda tid: (_ for _ in ()).throw(RuntimeError("browser boom")))
+        agent._close_openai_client = MagicMock(side_effect=RuntimeError("client boom"))
+
+        agent.close()
+
+        assert child.close.called
+        assert agent._last_cleanup_failures == [
+            {"step": "process_registry.kill_all", "error": "RuntimeError: kill boom"},
+            {"step": "terminal.cleanup_vm", "error": "RuntimeError: vm boom"},
+            {"step": "browser.cleanup_browser", "error": "RuntimeError: browser boom"},
+            {"step": "child.close", "error": "RuntimeError: child close boom"},
+            {"step": "client.close", "error": "RuntimeError: client boom"},
+        ]
 
     def test_idle_evicted_session_rebuild_inherits_task_id(self, monkeypatch):
         """After idle-TTL eviction, a fresh agent with the same session_id

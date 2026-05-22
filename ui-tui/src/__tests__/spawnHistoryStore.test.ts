@@ -7,7 +7,7 @@ describe('spawnHistoryStore status normalization', () => {
     clearSpawnHistory()
   })
 
-  it('keeps timeout/error statuses from disk snapshots', () => {
+  it('keeps timeout/error/incomplete statuses from disk snapshots', () => {
     pushDiskSnapshot(
       {
         finished_at: 1_700_000_001,
@@ -16,7 +16,8 @@ describe('spawnHistoryStore status normalization', () => {
         started_at: 1_700_000_000,
         subagents: [
           { goal: 'timeout child', id: 'sa-timeout', index: 0, status: 'timeout' },
-          { goal: 'error child', id: 'sa-error', index: 1, status: 'error' }
+          { goal: 'error child', id: 'sa-error', index: 1, status: 'error' },
+          { goal: 'partial child', id: 'sa-partial', index: 2, status: 'incomplete' }
         ]
       },
       '/tmp/snap-timeout-error.json'
@@ -24,7 +25,7 @@ describe('spawnHistoryStore status normalization', () => {
 
     const statuses = getSpawnHistory()[0]?.subagents.map(s => s.status)
 
-    expect(statuses).toEqual(['timeout', 'error'])
+    expect(statuses).toEqual(['timeout', 'error', 'incomplete'])
   })
 
   it('falls back unknown disk statuses to completed', () => {

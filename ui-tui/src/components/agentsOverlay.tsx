@@ -59,6 +59,7 @@ const FILTER_LABEL: Record<FilterMode, string> = {
 const STATUS_RANK: Record<Status, number> = {
   error: 0,
   failed: 0,
+  incomplete: 1,
   interrupted: 1,
   timeout: 1,
   running: 2,
@@ -82,6 +83,7 @@ const FILTER_PREDICATES: Record<FilterMode, (n: SubagentNode) => boolean> = {
   failed: n =>
     n.item.status === 'error' ||
     n.item.status === 'failed' ||
+    n.item.status === 'incomplete' ||
     n.item.status === 'interrupted' ||
     n.item.status === 'timeout'
 }
@@ -90,6 +92,7 @@ const STATUS_GLYPH: Record<Status, { color: (t: Theme) => string; glyph: string 
   running: { color: t => t.color.accent, glyph: '●' },
   queued: { color: t => t.color.muted, glyph: '○' },
   completed: { color: t => t.color.statusGood, glyph: '✓' },
+  incomplete: { color: t => t.color.warn, glyph: '◐' },
   interrupted: { color: t => t.color.warn, glyph: '■' },
   failed: { color: t => t.color.error, glyph: '✗' },
   timeout: { color: t => t.color.warn, glyph: '⌛' },
