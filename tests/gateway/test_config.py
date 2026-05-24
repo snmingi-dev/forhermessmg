@@ -324,6 +324,36 @@ class TestLoadGatewayConfig:
 
         assert os.environ.get("DISCORD_THREAD_REQUIRE_MENTION") == "true"
 
+    def test_explicit_disabled_discord_survives_plugin_auto_enable(self, tmp_path, monkeypatch):
+        """Dependency checks must not override a user's explicit platform disable."""
+        from gateway.platform_registry import PlatformEntry, platform_registry
+
+        hermes_home = tmp_path / ".hermes"
+        hermes_home.mkdir()
+        config_path = hermes_home / "config.yaml"
+        config_path.write_text(
+            "discord:\n"
+            "  enabled: false\n"
+            "  require_mention: true\n",
+            encoding="utf-8",
+        )
+
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        monkeypatch.delenv("DISCORD_BOT_TOKEN", raising=False)
+        monkeypatch.setattr(platform_registry, "_entries", dict(platform_registry._entries))
+        platform_registry.register(
+            PlatformEntry(
+                name="discord",
+                label="Discord",
+                adapter_factory=lambda config: None,
+                check_fn=lambda: True,
+            )
+        )
+
+        config = load_gateway_config()
+
+        assert config.platforms[Platform.DISCORD].enabled is False
+
     def test_thread_require_mention_yaml_does_not_overwrite_env(self, tmp_path, monkeypatch):
         """Explicit env var should win over config.yaml (env > yaml precedence)."""
         hermes_home = tmp_path / ".hermes"
