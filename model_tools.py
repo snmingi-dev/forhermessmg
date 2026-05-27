@@ -27,9 +27,15 @@ import asyncio
 import logging
 import threading
 import time
-from contextvars import ContextVar
 from typing import Dict, Any, List, Optional, Tuple
 
+from agent.tool_call_context import (
+    get_last_resolved_tool_names as _get_last_resolved_tool_names,
+    push_enabled_tools,
+    reset_enabled_tools,
+    resolve_execute_code_enabled_tools,
+    set_last_resolved_tool_names as _set_last_resolved_tool_names,
+)
 from tools.registry import discover_builtin_tools, registry
 from toolsets import resolve_toolset, validate_toolset
 
@@ -210,12 +216,28 @@ TOOL_TO_TOOLSET_MAP: Dict[str, str] = registry.get_tool_to_toolset_map()
 TOOLSET_REQUIREMENTS: Dict[str, dict] = registry.get_toolset_requirements()
 
 # Resolved tool names from the last get_tool_definitions() call.
-# Used by code_execution_tool to know which tools are available in this session.
+# Compatibility mirror for older callers. New code should use the functions
+# below so the snapshot's owner stays in agent.tool_call_context.
 _last_resolved_tool_names: List[str] = []
-_current_enabled_tools: ContextVar[Optional[Tuple[str, ...]]] = ContextVar(
-    "current_enabled_tools",
-    default=None,
-)
+
+
+def set_last_resolved_tool_names(names: List[str]) -> List[str]:
+    """Replace the compatibility last-resolved tool snapshot."""
+    global _last_resolved_tool_names
+    _last_resolved_tool_names = _set_last_resolved_tool_names(names)
+    return list(_last_resolved_tool_names)
+
+
+def get_last_resolved_tool_names() -> List[str]:
+    """Return a copy of the compatibility last-resolved tool snapshot."""
+    global _last_resolved_tool_names
+    # Compatibility: older tests/callers still assign the module global
+    # directly. Treat that mirror as an external write and import it back into
+    # the real owner before returning a snapshot.
+    if list(_last_resolved_tool_names) != _get_last_resolved_tool_names():
+        _set_last_resolved_tool_names(_last_resolved_tool_names)
+    _last_resolved_tool_names = _get_last_resolved_tool_names()
+    return list(_last_resolved_tool_names)
 
 
 # =============================================================================
@@ -309,10 +331,9 @@ def get_tool_definitions(
         )
         cached = _tool_defs_cache.get(cache_key)
         if cached is not None:
-            # Update _last_resolved_tool_names so downstream callers see
+            # Update the compatibility snapshot so downstream callers see
             # consistent state even on a cache hit.
-            global _last_resolved_tool_names
-            _last_resolved_tool_names = [t["function"]["name"] for t in cached]
+            set_last_resolved_tool_names([t["function"]["name"] for t in cached])
             # Return a shallow copy of the list but share the dict references —
             # schemas are treated as read-only by all known callers.
             return list(cached)
@@ -471,8 +492,7 @@ def _compute_tool_definitions(
         else:
             print("🛠️  No tools selected (all filtered out or unavailable)")
 
-    global _last_resolved_tool_names
-    _last_resolved_tool_names = [t["function"]["name"] for t in filtered_tools]
+    set_last_resolved_tool_names([t["function"]["name"] for t in filtered_tools])
 
     # Sanitize schemas for broad backend compatibility. llama.cpp's
     # json-schema-to-grammar converter (used by its OAI server to build
@@ -772,9 +792,7 @@ def handle_function_call(
     # Coerce string arguments to their schema-declared types (e.g. "42"→42)
     function_args = coerce_tool_args(function_name, function_args)
 
-    token = None
-    if enabled_tools is not None:
-        token = _current_enabled_tools.set(tuple(enabled_tools))
+    token = push_enabled_tools(enabled_tools)
 
     try:
         if function_name in _AGENT_LOOP_TOOLS:
@@ -839,11 +857,7 @@ def handle_function_call(
         # unaffected by wall-clock adjustments during the call.
         _dispatch_start = time.monotonic()
         if function_name == "execute_code":
-            sandbox_enabled = enabled_tools
-            if sandbox_enabled is None:
-                inherited_tools = _current_enabled_tools.get()
-                if inherited_tools is not None:
-                    sandbox_enabled = list(inherited_tools)
+            sandbox_enabled = resolve_execute_code_enabled_tools(enabled_tools)
             result = registry.dispatch(
                 function_name, function_args,
                 task_id=task_id,
@@ -904,8 +918,7 @@ def handle_function_call(
         logger.exception(error_msg)
         return json.dumps({"error": _sanitize_tool_error(error_msg)}, ensure_ascii=False)
     finally:
-        if token is not None:
-            _current_enabled_tools.reset(token)
+        reset_enabled_tools(token)
 
 
 # =============================================================================
