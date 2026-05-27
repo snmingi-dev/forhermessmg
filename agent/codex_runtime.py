@@ -25,6 +25,49 @@ from typing import Any, Dict, List
 logger = logging.getLogger(__name__)
 
 
+def _codex_stream_recovered_output_items(
+    agent,
+    collected_output_items: list,
+    *,
+    has_tool_calls: bool,
+) -> list | None:
+    if collected_output_items:
+        return list(collected_output_items)
+    if agent._codex_streamed_text_parts and not has_tool_calls:
+        assembled = "".join(agent._codex_streamed_text_parts)
+        return [SimpleNamespace(
+            type="message",
+            role="assistant",
+            status="completed",
+            content=[SimpleNamespace(type="output_text", text=assembled)],
+        )]
+    return None
+
+
+def _codex_stream_recovered_response(
+    agent,
+    api_kwargs: dict,
+    collected_output_items: list,
+    *,
+    has_tool_calls: bool,
+) -> Any | None:
+    recovered_output = _codex_stream_recovered_output_items(
+        agent,
+        collected_output_items,
+        has_tool_calls=has_tool_calls,
+    )
+    if not recovered_output:
+        return None
+    return SimpleNamespace(
+        id="codex-stream-recovered",
+        model=api_kwargs.get("model"),
+        status="completed",
+        output=recovered_output,
+        usage=None,
+        incomplete_details=None,
+    )
+
+
 def run_codex_app_server_turn(
     agent,
     *,
@@ -240,29 +283,39 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
                             sum(len(p) for p in agent._codex_streamed_text_parts),
                             agent._client_log_context(),
                         )
-                final_response = stream.get_final_response()
+                try:
+                    final_response = stream.get_final_response()
+                except TypeError as exc:
+                    if "'NoneType' object is not iterable" in str(exc):
+                        recovered_response = _codex_stream_recovered_response(
+                            agent,
+                            api_kwargs,
+                            collected_output_items,
+                            has_tool_calls=has_tool_calls,
+                        )
+                        if recovered_response is not None:
+                            logger.warning(
+                                "Codex Responses stream final snapshot had output=None; "
+                                "recovered %d output item(s) from stream events",
+                                len(recovered_response.output),
+                            )
+                            return recovered_response
+                    raise
                 # PATCH: ChatGPT Codex backend streams valid output items
                 # but get_final_response() can return an empty output list.
                 # Backfill from collected items or synthesize from deltas.
                 _out = getattr(final_response, "output", None)
                 if isinstance(_out, list) and not _out:
-                    if collected_output_items:
-                        final_response.output = list(collected_output_items)
+                    recovered_output = _codex_stream_recovered_output_items(
+                        agent,
+                        collected_output_items,
+                        has_tool_calls=has_tool_calls,
+                    )
+                    if recovered_output:
+                        final_response.output = recovered_output
                         logger.debug(
-                            "Codex stream: backfilled %d output items from stream events",
-                            len(collected_output_items),
-                        )
-                    elif agent._codex_streamed_text_parts and not has_tool_calls:
-                        assembled = "".join(agent._codex_streamed_text_parts)
-                        final_response.output = [SimpleNamespace(
-                            type="message",
-                            role="assistant",
-                            status="completed",
-                            content=[SimpleNamespace(type="output_text", text=assembled)],
-                        )]
-                        logger.debug(
-                            "Codex stream: synthesized output from %d text deltas (%d chars)",
-                            len(agent._codex_streamed_text_parts), len(assembled),
+                            "Codex stream: recovered %d output items from stream events",
+                            len(recovered_output),
                         )
                 return final_response
         except (_httpx.RemoteProtocolError, _httpx.ReadTimeout, _httpx.ConnectError, ConnectionError) as exc:
@@ -328,6 +381,22 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
                     err_text,
                 )
                 return agent._run_codex_create_stream_fallback(api_kwargs, client=active_client)
+            raise
+        except TypeError as exc:
+            if "'NoneType' object is not iterable" in str(exc):
+                recovered_response = _codex_stream_recovered_response(
+                    agent,
+                    api_kwargs,
+                    collected_output_items,
+                    has_tool_calls=has_tool_calls,
+                )
+                if recovered_response is not None:
+                    logger.warning(
+                        "Codex Responses stream parser saw output=None; "
+                        "recovered %d output item(s) from stream events",
+                        len(recovered_response.output),
+                    )
+                    return recovered_response
             raise
 
 
