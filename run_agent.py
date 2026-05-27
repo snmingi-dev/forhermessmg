@@ -1153,15 +1153,8 @@ class AIAgent:
     @staticmethod
     def _memory_tool_result_succeeded(result: str) -> bool:
         """Return True only when the built-in memory tool actually wrote."""
-        try:
-            payload = json.loads(result or "{}")
-        except Exception:
-            return False
-        return (
-            isinstance(payload, dict)
-            and payload.get("success") is True
-            and payload.get("changed", True) is not False
-        )
+        from agent.memory_bridge import memory_tool_result_succeeded
+        return memory_tool_result_succeeded(result)
 
     def _apply_persist_user_message_override(self, messages: List[Dict]) -> None:
         """Rewrite the current-turn user message before persistence/return.
@@ -2069,16 +2062,13 @@ class AIAgent:
         step: str,
         exc: Exception,
     ) -> None:
-        detail = {
-            "step": step,
-            "error": f"{type(exc).__name__}: {exc}",
-        }
-        failures.append(detail)
-        logger.warning(
-            "Agent cleanup step failed (%s) session=%s error=%s",
-            step,
-            getattr(self, "session_id", None) or "",
-            detail["error"],
+        from agent.cleanup_report import record_cleanup_failure
+        record_cleanup_failure(
+            failures,
+            step=step,
+            exc=exc,
+            session_id=getattr(self, "session_id", None) or "",
+            logger_obj=logger,
         )
 
     def release_clients(self) -> None:
